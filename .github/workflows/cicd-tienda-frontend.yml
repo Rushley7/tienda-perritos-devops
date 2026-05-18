@@ -1,0 +1,51 @@
+name: CI/CD Tienda Perritos - Frontend
+
+on:
+  push:
+    branches: [ "deploy" ]
+    paths:
+      - "frontend/**"
+
+jobs:
+  build-push-deploy-frontend:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout código
+      uses: actions/checkout@v4
+
+    - name: Configurar credenciales AWS
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+
+    - name: Login en Amazon ECR
+      uses: aws-actions/amazon-ecr-login@v2
+      with:
+        mask-password: 'true'
+
+    - name: Build imagen Frontend y push a ECR
+      run: |
+        cd frontend
+        sed -i 's|http://backend:3001|http://${{ secrets.BACKEND_PRIVATE_IP }}:3001|g' default.conf
+        docker build -t tienda-frontend .
+        docker tag tienda-frontend:latest ${{ secrets.ECR_REPO_URL_FRONTEND }}:latest
+        docker push ${{ secrets.ECR_REPO_URL_FRONTEND }}:latest
+
+    - name: Desplegar Frontend vía SSM en EC2
+      run: |
+        aws ssm send-command \
+          --instance-ids "${{ secrets.EC2_FRONTEND_INSTANCE_ID }}" \
+          --document-name "AWS-RunShellScript" \
+          --comment "Desplegar servidor web frontend" \
+          --parameters '{"commands":[
+            "sudo aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | sudo docker login --username AWS --password-stdin ${{ secrets.ECR_REGISTRY }}",
+            "sudo docker pull ${{ secrets.ECR_REPO_URL_FRONTEND }}:latest",
+            "sudo docker stop tienda-frontend || true",
+            "sudo docker rm tienda-frontend || true",
+            "sudo docker run -d --name tienda-frontend -p 80:80 ${{ secrets.ECR_REPO_URL_FRONTEND }}:latest"
+          ]}' \
+          --output text
